@@ -124,3 +124,9 @@ Run the tests with `node --test aircraft.test.mjs` and `python3 -B server_test.p
 - [ADSBdb](https://www.adsbdb.com/) for callsign route lookups by David Taylor and Jim Mason. Coverage varies. [Operator logos](https://github.com/Jxck-S/airline-logos) are the marks of their owners.
 - [Planespotters.net](https://www.planespotters.net/) and [Wikimedia Commons](https://commons.wikimedia.org/) for photo lookups.
 - Esri World Topographic Map for the Standard basemap and RainViewer for precipitation radar.
+
+## Display controls
+
+Open **? ? Settings** to choose a saved location (Glasgow, Sveta Nedelja, London, automatic detection, or custom coordinates), enable **Surface wind flow**, or choose the Standard, Monochrome, Tactical, or Blueprint map theme. Wind data comes from [Open-Meteo](https://open-meteo.com/); the desktop preview simulates wind. **Back to desktop** on the Pi closes the kiosk while aircraft recording continues.
+
+Location regression tests: `node --test location.test.mjs`.

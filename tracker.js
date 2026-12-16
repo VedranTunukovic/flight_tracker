@@ -2,8 +2,13 @@ import { nearbyAircraft, alertEvents, focusOrder, routeMetrics, estimateFlightTi
 import { isSunUp } from './solar.js';
 
 const byId = id => document.getElementById(id);
+const locationPresets = {
+  glasgow: { name: 'Glasgow', point: [55.86515, -4.25763], zone: 'Europe/London' },
+  sveta: { name: 'Sveta Nedelja', point: [45.79833, 15.78056], zone: 'Europe/Zagreb' },
+  london: { name: 'London', point: [51.5074, -0.1278], zone: 'Europe/London' },
+};
 const defaults = {
-  radius: 8.04672, units: 'imperial', focusDefaultVersion: 1, theme: 'standard', appearance: 'auto', trails: true,
+  locationChoice: 'auto', customLocation: null, radius: 8.04672, units: 'imperial', focusDefaultVersion: 1, theme: 'standard', appearance: 'auto', windFlow: false, trails: true,
 };
 let saved;
 try { saved = JSON.parse(localStorage.getItem('flighttracker.settings')); } catch { /* Use defaults. */ }
@@ -24,6 +29,16 @@ try {
   }
 } catch { /* Look up the location from the server. */ }
 let location = lastLocation ?? { name: 'Finding location…', point: [0, 0], zone: 'UTC' };
+function validCustomLocation(value) {
+  if (!value || !Array.isArray(value.point) || value.point.length !== 2 ||
+      !value.point.every(Number.isFinite) || Math.abs(value.point[0]) > 85 || Math.abs(value.point[1]) > 180) return false;
+  try { new Intl.DateTimeFormat('en', { timeZone: value.zone }).format(); } catch { return false; }
+  return typeof value.name === 'string' && Boolean(value.name.trim());
+}
+if (settings.locationChoice === 'custom' && validCustomLocation(settings.customLocation)) location = settings.customLocation;
+else if (Object.hasOwn(locationPresets, settings.locationChoice)) location = locationPresets[settings.locationChoice];
+else settings.locationChoice = 'auto';
+let locationRequest = 0;
 let live = [];
 let preview = false;
 let selected = null;
@@ -36,6 +51,8 @@ const routeAvailability = new Map();
 let detailPlane;
 let detailRoute;
 let weatherVersion = 0;
+let windVersion = 0, windTimer, windFrame;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let rainLayer;
 let radarFrame;
 let focusBounds;
@@ -54,6 +71,13 @@ const map = L.map('map', {
 }).setView(location.point, 10);
 L.control.zoom({ position: 'bottomleft' }).addTo(map);
 map.createPane('rain').style.zIndex = '250';
+const windPane = map.createPane('wind');
+windPane.style.zIndex = '420';
+windPane.style.pointerEvents = 'none';
+const windCanvas = L.DomUtil.create('canvas', 'wind-canvas', windPane);
+windCanvas.setAttribute('aria-hidden', 'true');
+windCanvas.hidden = true;
+const windContext = windCanvas.getContext('2d');
 const sweepPane = map.createPane('sweep');
 sweepPane.style.zIndex = '390';
 sweepPane.style.pointerEvents = 'none';
@@ -116,8 +140,10 @@ for (const { family, label, plane } of legendEntries) {
 }
 
 async function useAutomaticLocation() {
+  const request = ++locationRequest;
   try {
     const found = await api('location');
+    if (request !== locationRequest || settings.locationChoice !== 'auto') return;
     if (!found || !Number.isFinite(found.lat) || !Number.isFinite(found.lon)) throw new Error('Location lookup unavailable');
     const next = { name: found.name || 'Detected location', point: [found.lat, found.lon], zone: found.timezone || 'UTC' };
     const changed = location.point.some((value, index) => Math.abs(value - next.point[index]) > 0.01);
@@ -128,6 +154,7 @@ async function useAutomaticLocation() {
     showClock();
     showWeather();
   } catch {
+    if (request !== locationRequest || settings.locationChoice !== 'auto') return;
     if (!lastLocation) {
       location.name = 'Location unavailable';
       byId('location').textContent = location.name;
@@ -215,12 +242,138 @@ function showClock() {
   if (Date.now() > alertUntil) byId('alert').hidden = true;
 }
 
+function stopWindDrawing() {
+  cancelAnimationFrame(windFrame);
+  windCanvas.hidden = true;
+}
+
+function drawWind(samples, centreLon) {
+  stopWindDrawing();
+  if (!samples.length || !windContext) return;
+  const { x: width, y: height } = map.getSize();
+  if (!width || !height) return;
+  const anchors = samples.map(([lat, lon, speed, from]) => {
+    const point = map.latLngToContainerPoint([lat, lon + 360 * Math.round((centreLon - lon) / 360)]);
+    const angle = from * Math.PI / 180;
+    return { x: point.x, y: point.y, u: -Math.sin(angle) * speed, v: Math.cos(angle) * speed };
+  });
+  // Cache the wind field once per map/weather update, rather than weighting
+  // every weather sample for every particle on every animation frame.
+  const spacing = 32, columns = Math.ceil(width / spacing) + 1;
+  const rows = Math.ceil(height / spacing) + 1;
+  const field = Array.from({ length: rows * columns }, (_, index) => {
+    const x = index % columns * spacing, y = Math.floor(index / columns) * spacing;
+    let total = 0, u = 0, v = 0;
+    for (const sample of anchors) {
+      const weight = 1 / (300 + (x - sample.x) ** 2 + (y - sample.y) ** 2);
+      total += weight;
+      u += weight * sample.u;
+      v += weight * sample.v;
+    }
+    return { u: u / total, v: v / total };
+  });
+  const randomParticle = () => ({ x: Math.random() * width, y: Math.random() * height, life: (28 + Math.random() * 45) / 30 });
+  const count = Math.min(145, Math.max(30, Math.round(width * height / 5200)));
+  const particles = Array.from({ length: count }, randomParticle);
+  const resolution = .5;
+  windCanvas.style.width = `${width}px`;
+  windCanvas.style.height = `${height}px`;
+  windCanvas.width = Math.ceil(width * resolution);
+  windCanvas.height = Math.ceil(height * resolution);
+  L.DomUtil.setPosition(windCanvas, map.containerPointToLayerPoint([0, 0]));
+  windCanvas.hidden = false;
+  const ctx = windContext;
+  ctx.setTransform(resolution, 0, 0, resolution, 0, 0);
+  const windColours = ['#d0edff', '#b7eadc', '#ffdfae'];
+  ctx.lineWidth = 1.65;
+  ctx.lineCap = 'round';
+  let last = 0;
+  function frame(now) {
+    const still = reducedMotion.matches;
+    if (document.hidden) {
+      last = 0;
+      windFrame = requestAnimationFrame(frame);
+      return;
+    }
+    const step = still ? .95 : Math.min(.1, last ? (now - last) / 1000 : 1 / 60);
+    last = now;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = `rgba(0, 0, 0, ${1 - .88 ** (step * 30)})`;
+    ctx.fillRect(0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
+    const strokes = windColours.map(() => new Path2D());
+    for (const particle of particles) {
+      particle.life -= step;
+      if (particle.life <= 0 || particle.x < 0 || particle.y < 0 || particle.x >= width || particle.y >= height) {
+        Object.assign(particle, randomParticle());
+      }
+      const { x, y } = particle;
+      const column = Math.floor(x / spacing), row = Math.floor(y / spacing);
+      const dx = x / spacing - column, dy = y / spacing - row;
+      const a = field[row * columns + column], b = field[row * columns + column + 1];
+      const c = field[(row + 1) * columns + column], d = field[(row + 1) * columns + column + 1];
+      const blend = key => (a[key] * (1 - dx) + b[key] * dx) * (1 - dy) + (c[key] * (1 - dx) + d[key] * dx) * dy;
+      const u = blend('u'), v = blend('v');
+      const speed = Math.hypot(u, v);
+      if (speed < .5) continue;
+      const scale = Math.min(4, 85 / speed) * step;
+      particle.x += u * scale;
+      particle.y += v * scale;
+      const stroke = strokes[speed >= 22 ? 2 : speed >= 12 ? 1 : 0];
+      stroke.moveTo(x, y);
+      stroke.lineTo(particle.x, particle.y);
+    }
+    strokes.forEach((stroke, index) => {
+      ctx.strokeStyle = windColours[index];
+      ctx.stroke(stroke);
+    });
+    if (!still) windFrame = requestAnimationFrame(frame);
+  }
+  windFrame = requestAnimationFrame(frame);
+}
+
+async function showWind() {
+  const version = ++windVersion;
+  if (!settings.windFlow) {
+    stopWindDrawing();
+    return '';
+  }
+  try {
+    const centre = map.getCenter().wrap();
+    const bounds = map.getBounds();
+    const data = await api('wind', { lat: centre.lat, lon: centre.lng,
+      dy: (bounds.getNorth() - bounds.getSouth()) / 5,
+      dx: Math.min(72, (bounds.getEast() - bounds.getWest()) / 5) });
+    if (version !== windVersion) return '';
+    const samples = data.samples ?? data;
+    drawWind(samples, map.getCenter().lng);
+    if (!samples.length) return 'Wind unavailable';
+    const nearest = samples.reduce((a, b) => map.distance(centre, b.slice(0, 2)) < map.distance(centre, a.slice(0, 2)) ? b : a);
+    return `${data.simulated ? 'Simulated wind' : 'Surface wind'} ${rounded(nearest[2] * units().speedFactor, ` ${units().speed}`)}`;
+  } catch {
+    if (version !== windVersion) return '';
+    stopWindDrawing();
+    return 'Wind unavailable';
+  }
+}
+
+map.on('movestart', () => {
+  ++windVersion;
+  stopWindDrawing();
+});
+map.on('moveend resize', () => {
+  if (!settings.windFlow) return;
+  clearTimeout(windTimer);
+  windTimer = setTimeout(showWeather, 300);
+});
+reducedMotion.addEventListener('change', showWeather);
+
 async function showWeather() {
   const version = ++weatherVersion;
   const legend = byId('weather-legend');
   legend.textContent = 'Loading precipitation radar';
-  const label = await showRadar(version);
-  if (version === weatherVersion) legend.textContent = label || 'Precipitation radar unavailable';
+  const labels = await Promise.all([showRadar(version), showWind()]);
+  if (version === weatherVersion) legend.textContent = labels.filter(Boolean).join(' ? ') || 'Weather unavailable';
 }
 
 async function showRadar(version) {
@@ -303,7 +456,7 @@ byId('external-link-open').onclick = async () => {
 };
 async function controlDevice(action) {
   const status = byId('device-status');
-  const buttons = [byId('shutdown-unit')];
+  const buttons = [byId('shutdown-unit'), byId('exit-unit')];
   buttons.forEach(button => { button.disabled = true; });
   status.textContent = action === 'shutdown' ? 'Opening the shutdown menu…' : 'Returning to desktop…';
   try {
@@ -317,6 +470,7 @@ async function controlDevice(action) {
     buttons.forEach(button => { button.disabled = false; });
   }
 }
+byId('exit-unit').onclick = () => controlDevice('exit');
 byId('shutdown-unit').onclick = () => controlDevice('shutdown');
 window.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || preview || !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return;
@@ -376,10 +530,54 @@ byId('appearance').onchange = () => {
   settings.appearance = byId('appearance').value;
   applySettings();
 };
+byId('show-wind-flow').onchange = () => {
+  settings.windFlow = byId('show-wind-flow').checked;
+  applySettings({ weather: true });
+};
 byId('show-trails').onchange = () => {
   settings.trails = byId('show-trails').checked;
   if (!settings.trails) trails.clear();
   applySettings({ redraw: true });
+};
+function chooseLocation(choice, next) {
+  ++locationRequest;
+  settings.locationChoice = choice;
+  if (choice === 'custom') settings.customLocation = next;
+  if (next) {
+    location = next;
+    focusAircraft = [];
+    selected = null;
+    detailsKey = '';
+    applySettings({ fit: true, radius: true, redraw: true, weather: true });
+  } else {
+    applySettings();
+    useAutomaticLocation();
+  }
+  byId('location-status').textContent = choice === 'auto'
+    ? 'Automatic location uses your internet connection and may be approximate.'
+    : `Using ${next.name}. Location saved on this device.`;
+}
+byId('location-choice').onchange = () => {
+  const choice = byId('location-choice').value;
+  byId('custom-location').hidden = choice !== 'custom';
+  if (choice === 'custom') {
+    byId('location-status').textContent = 'Enter coordinates and choose Use this location.';
+    return;
+  }
+  chooseLocation(choice, locationPresets[choice]);
+};
+byId('apply-location').onclick = () => {
+  const lat = byId('location-lat'), lon = byId('location-lon');
+  const next = {
+    name: byId('location-name').value.trim() || 'Custom location',
+    point: [lat.valueAsNumber, lon.valueAsNumber],
+    zone: byId('location-zone').value.trim() || 'UTC',
+  };
+  if (!validCustomLocation(next)) {
+    byId('location-status').textContent = 'Enter latitude between -85 and 85, longitude between -180 and 180, and a valid time zone such as Europe/London.';
+    return;
+  }
+  chooseLocation('custom', next);
 };
 byId('settings-button').onclick = async () => {
   optionsMenu.close();
@@ -393,11 +591,21 @@ byId('settings-button').onclick = async () => {
     } catch { /* Keep the last range estimate if the receiver is temporarily offline. */ }
     byId('receiver-range-note').textContent = 'Maximum uses the furthest aircraft received by this Pi in the past 7 days. Radius changes in 2.5 mi steps.';
   }
+  byId('location-choice').value = settings.locationChoice;
+  byId('custom-location').hidden = settings.locationChoice !== 'custom';
+  const custom = settings.customLocation ?? location;
+  byId('location-name').value = custom.name;
+  byId('location-lat').value = custom.point[0];
+  byId('location-lon').value = custom.point[1];
+  byId('location-zone').value = custom.zone;
+  byId('location-status').textContent = settings.locationChoice === 'auto'
+    ? 'Automatic location uses your internet connection and may be approximate.' : `Using ${location.name}.`;
   byId('units').value = settings.units;
   fillDistanceFields(settings, settings.units);
   byId('theme').value = settings.theme;
   byId('appearance').value = settings.appearance;
   byId('show-trails').checked = settings.trails;
+  byId('show-wind-flow').checked = settings.windFlow;
   dialog.showModal();
 };
 dialog.addEventListener('close', showClock);
@@ -662,7 +870,6 @@ byId('detail').addEventListener('pointerup', event => {
 function showPhoto(container, photo, onReady, onError) {
   container.hidden = !photo || Boolean(onReady);
   if (!photo) return;
-  container.classList.toggle('ufo-photo', photo.ufo === true);
   container.href = photo.link;
   const source = photo.license ? `Open original photo and licence details (${photo.license})` : 'Open original photo';
   container.title = [photo.caption, source].filter(Boolean).join(' · ');
@@ -714,17 +921,6 @@ async function showAircraftPhoto(plane, version, onLivery) {
     if (/\b(livery|retro|special scheme)\b/i.test(photo.caption || '')) onLivery(photo.caption);
   }, showType);
   else showType();
-}
-
-function showUfoPhoto(version) {
-  if (version !== detailsVersion) return;
-  const container = byId('photo');
-  byId('photo-status').textContent = '';
-  showPhoto(container, {
-    thumbnail: './ufo-easter-egg.jpeg', link: './ufo-easter-egg.jpeg',
-    caption: 'A little easter egg', photographer: 'Flighttracker', ufo: true,
-  });
-  syncMedia();
 }
 
 function setLogo(code) {
@@ -854,7 +1050,6 @@ function updateDetails(plane) {
   syncMedia();
   if (!plane) return;
   const family = aircraftShape(plane);
-  const ufoEasterEgg = shouldUseUfo(plane, family);
   const setIdentity = airline => {
     byId('identity').textContent = [plane.description || plane.model, airline,
       byId('identity').title ? 'Special livery photo' : ''].filter(Boolean).join(' · ');
@@ -869,19 +1064,10 @@ function updateDetails(plane) {
     ], { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)' });
   }
   setLogo(callsign.slice(0, 3));
-  let photoStarted = false;
-  const loadPhoto = ufo => {
-    if (photoStarted) return;
-    photoStarted = true;
-    if (ufo) showUfoPhoto(version);
-    else showAircraftPhoto(plane, version, caption => {
-      byId('identity').title = caption;
-      setIdentity(airline);
-    });
-  };
-  if (ufoEasterEgg) loadPhoto(true);
-  else if (family === 'generic' && plane.departure !== undefined && plane.arrival !== undefined) loadPhoto(false);
-  else if (family !== 'generic') loadPhoto(false);
+  showAircraftPhoto(plane, version, caption => {
+    byId('identity').title = caption;
+    setIdentity(airline);
+  });
   if (callsign) api('route', { callsign }).then(route => {
     if (detailsVersion !== version) return;
     if (!route || !routeMatchesAircraft(route, plane)) {
@@ -889,7 +1075,6 @@ function updateDetails(plane) {
         routeAvailability.set(plane.hex, 'na');
         showRoute(null);
         render();
-        loadPhoto(true);
       }
       byId('route-status').textContent = 'Route unavailable';
       return;
@@ -900,7 +1085,6 @@ function updateDetails(plane) {
       routeAvailability.set(plane.hex, hasRoute ? 'available' : 'na');
       showRoute(route);
       render();
-      loadPhoto(!hasRoute);
     }
     airline = route.airline?.name || airline;
     setIdentity(airline);
@@ -911,15 +1095,13 @@ function updateDetails(plane) {
   }).catch(() => {
     if (detailsVersion !== version) return;
     byId('route-status').textContent = 'Route unavailable';
-    if (family === 'generic') loadPhoto(false);
   });
   if (!callsign) {
     if (family === 'generic') {
       routeAvailability.set(plane.hex, 'na');
       showRoute(null);
       render();
-      loadPhoto(true);
-    } else loadPhoto(false);
+    }
   }
 }
 
@@ -1011,7 +1193,7 @@ byId('log-prev').onclick = () => { offset = Math.max(0, offset - 100); showLog()
 byId('log-next').onclick = () => { offset += 100; showLog(); };
 
 applySettings({ fit: true, radius: true, redraw: true, weather: true });
-useAutomaticLocation();
+if (settings.locationChoice === 'auto') useAutomaticLocation();
 refresh();
 setInterval(showClock, 30_000);
 setInterval(showWeather, 5 * 60_000);

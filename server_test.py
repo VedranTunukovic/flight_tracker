@@ -15,6 +15,23 @@ from unittest.mock import patch
 
 
 class SightingsTest(unittest.TestCase):
+    def test_wind_overlay_preserves_grid_coordinates_and_skips_missing_data(self):
+        sample = {"latitude": 1, "longitude": 2,
+                  "current": {"wind_speed_10m": 14, "wind_direction_10m": 220}}
+        with patch("server.provider", return_value=[{}, sample]):
+            points = server.wind_positions({"lat": 55.87, "lon": -4.26})
+            self.assertEqual(server.surface_wind(points), [(55.74, -4.26, 14, 220)])
+
+    def test_wind_grid_follows_map_scale_and_wraps_longitude(self):
+        args = {"lat": 55, "lon": 179.9, "dx": .4, "dy": .2}
+        points = server.wind_positions(args)
+        self.assertEqual(len(points), 25)
+        self.assertEqual(points[12], (55, 179.9))
+        self.assertEqual(points[-1], (55.4, -179.3))
+        with self.assertRaises(ValueError):
+            server.wind_positions(dict(args, dx=float("nan")))
+
+
     def test_settings_are_applied_without_a_save_button(self):
         html = (server.APP / "index.html").read_text(encoding="utf-8")
         script = (server.APP / "tracker.js").read_text(encoding="utf-8")
@@ -44,7 +61,7 @@ class SightingsTest(unittest.TestCase):
         self.assertTrue(ordinary["arrival"])
         self.assertIsNotNone(routes.get(ordinary["flight"]))
 
-    def test_ufo_image_and_trail_colour_work_without_legend_entry(self):
+    def test_ufo_trail_colour_and_removed_photo(self):
         script = (server.APP / "tracker.js").read_text(encoding="utf-8")
         self.assertIn("getComputedStyle(icon).fill", script)
         self.assertNotIn("aircraftLegend.querySelector(`.aircraft-${family}`)", script)
@@ -56,10 +73,9 @@ class SightingsTest(unittest.TestCase):
             thread = threading.Thread(target=http.serve_forever, daemon=True)
             thread.start()
             try:
-                with urlopen(f"http://127.0.0.1:{http.server_port}/flighttracker/ufo-easter-egg.jpeg") as response:
-                    self.assertEqual(response.status, 200)
-                    self.assertEqual(response.headers.get_content_type(), "image/jpeg")
-                    self.assertGreater(len(response.read()), 1000)
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(f"http://127.0.0.1:{http.server_port}/flighttracker/ufo-easter-egg.jpeg")
+                self.assertEqual(error.exception.code, 404)
             finally:
                 http.shutdown()
                 thread.join()

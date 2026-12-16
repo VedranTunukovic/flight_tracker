@@ -90,15 +90,28 @@
   <dialog id="settings" aria-labelledby="settings-title">
     <div>
       <div class="dialog-heading"><h2 id="settings-title">Settings</h2><button id="settings-close" type="button">Close</button></div>
+      <label>Location <select id="location-choice"><option value="auto">Automatic (internet location)</option><option value="glasgow">Glasgow</option><option value="sveta">Sveta Nedelja</option><option value="london">London</option><option value="custom">Custom coordinates</option></select></label>
+      <fieldset id="custom-location" hidden>
+        <legend>Custom location</legend>
+        <label>Name <input id="location-name" maxlength="80" placeholder="Home"></label>
+        <label>Latitude <input id="location-lat" type="number" min="-85" max="85" step="any" placeholder="55.86515"></label>
+        <label>Longitude <input id="location-lon" type="number" min="-180" max="180" step="any" placeholder="-4.25763"></label>
+        <label>Time zone <input id="location-zone" placeholder="Europe/London"></label>
+        <button id="apply-location" type="button">Use this location</button>
+      </fieldset>
+      <p id="location-status" class="muted" role="status"></p>
       <label>Units <select id="units"><option value="metric">Metric (km/h, metres)</option><option value="imperial">Imperial (knots, feet)</option></select></label>
       <label>Focus radius <span class="radius-control"><input id="radius-input" type="range" step="any" aria-label="Focus radius"><output id="radius-value" for="radius-input"></output> <span id="radius-unit"></span></span></label>
       <p id="receiver-range-note" class="muted" hidden></p>
-      <label>Map theme <select id="theme"><option value="standard">Standard</option><option value="mono">Monochrome</option></select></label>
+      <label>Map theme <select id="theme"><option value="standard">Standard</option><option value="mono">Monochrome</option><option value="tactical">Tactical</option><option value="blueprint">Blueprint</option></select></label>
       <label>Appearance <select id="appearance"><option value="auto">Automatic</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label><input id="show-trails" type="checkbox"> Flight trails</label>
+      <label><input id="show-wind-flow" type="checkbox"> Surface wind flow</label>
+      <p class="muted">Wind data by <a href="https://open-meteo.com/">Open-Meteo</a>.</p>
       <button id="aircraft-legend-button" type="button" aria-haspopup="dialog">Aircraft legend</button>
       <fieldset id="device-controls" class="checks" hidden>
         <legend>Unit</legend>
+        <button id="exit-unit" type="button">Back to desktop</button>
         <button id="shutdown-unit" type="button">Shut down…</button>
         <p id="device-status" role="status"></p>
       </fieldset>

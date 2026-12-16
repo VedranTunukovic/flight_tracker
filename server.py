@@ -110,7 +110,7 @@ def kiosk_browser(args, profile):
 def open_source_link(url):
     parsed = urlsplit(url)
     hosts = {"openstreetmap.org", "www.openstreetmap.org", "esri.com", "www.esri.com",
-             "www.rainviewer.com", "rainviewer.com", "commons.wikimedia.org",
+             "www.rainviewer.com", "rainviewer.com", "open-meteo.com", "commons.wikimedia.org",
              "www.planespotters.net", "planespotters.net", "en.wikipedia.org"}
     if (parsed.scheme != "https" or parsed.hostname not in hosts or parsed.username or
             parsed.password or parsed.port not in (None, 443) or len(url) > 4096):
@@ -426,6 +426,36 @@ def coordinates(args):
     return round(lat, 2), round(lon, 2)
 
 
+def wind_positions(args):
+    lat, lon = coordinates(args)
+    if "dx" in args and "dy" in args:
+        width, spacing = (float(args[key]) for key in ("dx", "dy"))
+        if not (0 < width <= 72 and 0 < spacing <= 36):
+            raise ValueError("Invalid wind grid")
+        offsets = range(-2, 3)
+    else:
+        spacing = .13
+        width = spacing / max(.25, math.cos(math.radians(lat)))
+        offsets = range(-1, 2)
+    return [(round(min(90, max(-90, lat + dy * spacing)), 2), round((lon + dx * width + 180) % 360 - 180, 2))
+            for dy in offsets for dx in offsets]
+
+
+def surface_wind(positions):
+    query = urlencode({"latitude": ",".join(str(y) for y, _ in positions),
+                       "longitude": ",".join(str(x) for _, x in positions),
+                       "current": "wind_speed_10m,wind_direction_10m", "wind_speed_unit": "kn",
+                       "cell_selection": "nearest"})
+    data = provider(f"https://api.open-meteo.com/v1/forecast?{query}", 900)
+    arrows = []
+    for point, sample in zip(positions, data if isinstance(data, list) else []):
+        current = sample.get("current", {})
+        values = [current.get("wind_speed_10m"), current.get("wind_direction_10m")]
+        if all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+            arrows.append((*point, *values))
+    return arrows
+
+
 def flight_route(callsign):
     # Callsign routes are periodically reused; short cache lifetime limits stale matches.
     data = provider(f"https://api.adsbdb.com/v0/callsign/{callsign}", 180)
@@ -681,7 +711,7 @@ class Handler(BaseHTTPRequestHandler):
             files = {
                 "/flighttracker/": APP / "index.html",
                 "/flighttracker/wifi": APP / "wifi-setup.html",
-                **{f"/flighttracker/{n}": APP / n for n in ("tracker.js", "aircraft.js", "solar.js", "tracker.css", "ufo-easter-egg.jpeg")},
+                **{f"/flighttracker/{n}": APP / n for n in ("tracker.js", "aircraft.js", "solar.js", "tracker.css")},
                 **{f"/javascript/leaflet/{n}": LEAFLET / n for n in ("leaflet.js", "leaflet.css")},
             }
             if path.path == "/":
@@ -741,6 +771,8 @@ class Handler(BaseHTTPRequestHandler):
             if not HEX.fullmatch(addr) or (portrait and not TAIL.fullmatch(reg)):
                 return None
             return photo_lookup(addr, reg if TAIL.fullmatch(reg) else "", portrait)
+        if action == "wind":
+            return surface_wind(wind_positions(args))
         if action == "radar":
             data = provider("https://api.rainviewer.com/public/weather-maps.json", 300)
             for frame in reversed(data.get("radar", {}).get("past", []) if isinstance(data, dict) else []):
