@@ -193,6 +193,11 @@ def init():
                 key TEXT PRIMARY KEY, value TEXT NOT NULL
             );
         """)
+        # Keep route evidence with the observed position, even on repeat visits.
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(traffic)")}
+        for name, kind in (("callsign", "TEXT"), ("track", "REAL"), ("observed", "INTEGER")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE traffic ADD COLUMN {name} {kind}")
         # Existing cached photos predate stricter cabin/interior filtering.
         # Remove those references once when the photo policy changes so a bad
         # image is not kept indefinitely for an aircraft registration.
@@ -264,30 +269,22 @@ def flight_log(db, since, lat, lon, radius, offset=0):
             clauses.append("(t.lon >= ? OR t.lon <= ?)")
             values.extend((round(west * 100), round(east * 100)))
     rows = db.execute(f"""
-        SELECT t.hex, t.bucket, t.lat, t.lon, a.registration
+        SELECT t.hex, t.bucket, t.lat, t.lon, t.callsign, t.track, a.registration
         FROM traffic t JOIN aircraft a USING(hex)
         WHERE {' AND '.join(clauses)}
-        ORDER BY t.bucket DESC
+        ORDER BY t.bucket DESC, t.observed DESC
     """, values)
     flights = {}
     for row in rows:
         plane_lat, plane_lon = row["lat"] / 100, row["lon"] / 100
         if distance_km(lat, lon, plane_lat, plane_lon) > radius:
             continue
-        flight = flights.get(row["hex"])
-        if flight is None:
-            flight = flights[row["hex"]] = {"hex": row["hex"], "last": row["bucket"],
-                "registration": row["registration"]}
-        else:
-            flight["last"] = max(flight["last"], row["bucket"])
-    result = sorted(flights.values(), key=lambda flight: flight["last"], reverse=True)
-    for flight in result:
-        match = db.execute("SELECT callsign FROM sightings WHERE hex=? AND last>=? ORDER BY last DESC LIMIT 1",
-                           (flight["hex"], int(since))).fetchone()
-        flight["callsign"] = match["callsign"] if match else ""
-    page = result[max(0, int(offset)):max(0, int(offset)) + 100]
-    return [{"last": flight["last"], "registration": flight["registration"], "callsign": flight["callsign"]}
-            for flight in page]
+        if row["hex"] not in flights:
+            flights[row["hex"]] = {"last": row["bucket"], "registration": row["registration"],
+                                   "callsign": row["callsign"] or "", "track": row["track"],
+                                   "lat": plane_lat, "lon": plane_lon}
+    start = max(0, int(offset))
+    return list(flights.values())[start:start + 100]
 
 
 def receiver_range(db, since, lat, lon):
@@ -335,8 +332,13 @@ def record_feed(db, planes, stamp):
         else:
             db.execute("INSERT INTO sightings(hex, first, last, callsign) VALUES (?, ?, ?, ?)", (addr, stamp, stamp, callsign))
         if position(plane):
-            db.execute("INSERT OR IGNORE INTO traffic VALUES (?, ?, ?, ?)",
-                       (stamp // 300 * 300, addr, round(plane["lat"] * 100), round(plane["lon"] * 100)))
+            db.execute("""
+                INSERT INTO traffic(bucket, hex, lat, lon, callsign, track, observed)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(bucket, hex, lat, lon) DO UPDATE SET
+                    callsign=excluded.callsign, track=excluded.track, observed=excluded.observed
+                """, (stamp // 300 * 300, addr, round(plane["lat"] * 100), round(plane["lon"] * 100),
+                      callsign, plane.get("track"), stamp))
 
 
 def collect():

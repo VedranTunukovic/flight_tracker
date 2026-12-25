@@ -1,4 +1,4 @@
-import { nearbyAircraft, alertEvents, focusOrder, routeMetrics, estimateFlightTimes, aircraftFamilies, aircraftLegendModels, aircraftShape, aircraftSymbol, aircraftType, isA380, isMilitary } from './aircraft.js';
+import { routeMatchesAircraft, nearbyAircraft, alertEvents, focusOrder, routeMetrics, estimateFlightTimes, aircraftFamilies, aircraftLegendModels, aircraftShape, aircraftSymbol, aircraftType, isA380, isMilitary } from './aircraft.js';
 import { isSunUp } from './solar.js';
 
 const byId = id => document.getElementById(id);
@@ -978,24 +978,8 @@ function showRoute(route) {
   row.title = preview ? 'Simulated route' : 'Origin → destination';
 }
 
-function routeMatchesAircraft(route, plane) {
-  const airline = route?.airline?.icao?.toUpperCase();
-  const callsign = plane?.flight?.trim().toUpperCase() || '';
-  if (!route?.origin || !route?.destination || !callsign) return false;
-  if (airline && !callsign.startsWith(airline)) return false;
-  const destination = route.destination;
-  const lat = Number(destination.latitude), lon = Number(destination.longitude);
-  const track = Number(plane.track);
-  if (![lat, lon, track, plane.lat, plane.lon].every(Number.isFinite)) return true;
-  const radians = Math.PI / 180;
-  const dLon = (lon - plane.lon) * radians;
-  const y = Math.sin(dLon) * Math.cos(lat * radians);
-  const x = Math.cos(plane.lat * radians) * Math.sin(lat * radians) -
-    Math.sin(plane.lat * radians) * Math.cos(lat * radians) * Math.cos(dLon);
-  const bearing = (Math.atan2(y, x) / radians + 360) % 360;
-  const difference = Math.abs(((bearing - track + 540) % 360) - 180);
-  const distance = map.distance([plane.lat, plane.lon], [lat, lon]) / 1000;
-  return distance < 45 || difference < 100;
+function plausibleRoute(route, plane) {
+  return preview || routeMatchesAircraft(route, plane, (a, b) => map.distance(a, b));
 }
 
 function updateRouteProgress() {
@@ -1034,7 +1018,11 @@ function updateDetails(plane) {
   const callsign = plane?.flight?.trim() || '';
   const key = plane ? `${plane.hex}/${callsign}/${plane.registration}/${plane.model}/${plane.description}/${plane.operator}` : '';
   if (key === detailsKey) {
-    if (detailRoute) updateRouteProgress();
+    if (detailRoute) {
+      byId('route').hidden = !plausibleRoute(detailRoute, plane);
+      byId('route-status').textContent = byId('route').hidden ? 'Route unavailable' : '';
+      if (!byId('route').hidden) updateRouteProgress();
+    }
     return;
   }
   detailsKey = key;
@@ -1070,7 +1058,7 @@ function updateDetails(plane) {
   });
   if (callsign) api('route', { callsign }).then(route => {
     if (detailsVersion !== version) return;
-    if (!route || !routeMatchesAircraft(route, plane)) {
+    if (!route || !plausibleRoute(route, detailPlane)) {
       if (family === 'generic') {
         routeAvailability.set(plane.hex, 'na');
         showRoute(null);
@@ -1174,6 +1162,7 @@ async function fillLogAirportCodes(rows, page) {
     await Promise.all(entries.slice(index, index + 4).map(async ({ record, row }) => {
       const route = await api('route', { callsign: record.callsign }).catch(() => null);
       if (offset !== page || !row.isConnected) return;
+      if (!route || !plausibleRoute(route, { ...record, flight: record.callsign })) return;
       const airportCode = airport => airport?.iata_code || airport?.icao_code || '—';
       row.cells[3].textContent = airportCode(route?.origin);
       row.cells[4].textContent = airportCode(route?.destination);

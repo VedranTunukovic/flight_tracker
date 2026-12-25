@@ -135,6 +135,38 @@ export function routeProgress(route, plane, distance) {
   return routeMetrics(route, plane, distance)?.progress ?? null;
 }
 
+export function routeMatchesAircraft(route, plane, distance) {
+  const callsign = plane?.flight?.trim().toUpperCase();
+  const airline = route?.airline?.icao?.toUpperCase();
+  const reported = route?.callsign_icao || route?.callsign;
+  if (!route || !callsign || (airline && !callsign.startsWith(airline))) return false;
+  if (reported && reported.trim().toUpperCase() !== callsign) return false;
+
+  const metrics = routeMetrics(route, plane, distance);
+  if (!metrics) return false;
+  const { origin, destination } = route;
+  const start = [origin.latitude, origin.longitude];
+  const end = [destination.latitude, destination.longitude];
+  // Allow for airway detours and terminal manoeuvres, but reject distant routes.
+  const direct = distance(start, end);
+  if (metrics.fromOrigin + metrics.toDestination > direct * 1.12 + 60000) return false;
+  if (Math.min(metrics.fromOrigin, metrics.toDestination) < 45000) return true;
+  if (!Number.isFinite(plane.track)) return false;
+
+  // Bearings from the aircraft to the two airports should point aft and ahead.
+  return deviation(destination, plane.track) <= 55 && deviation(origin, plane.track + 180) <= 65;
+
+  function deviation({ latitude: lat, longitude: lon }, track) {
+    const radians = Math.PI / 180;
+    const dLon = (lon - plane.lon) * radians;
+    const y = Math.sin(dLon) * Math.cos(lat * radians);
+    const x = Math.cos(plane.lat * radians) * Math.sin(lat * radians) -
+      Math.sin(plane.lat * radians) * Math.cos(lat * radians) * Math.cos(dLon);
+    const bearing = (Math.atan2(y, x) / radians + 360) % 360;
+    return Math.abs(((bearing - track + 540) % 360) - 180);
+  }
+}
+
 export function routeMetrics(route, plane, distance) {
   const origin = [route.origin?.latitude, route.origin?.longitude];
   const destination = [route.destination?.latitude, route.destination?.longitude];

@@ -162,8 +162,14 @@ class SightingsTest(unittest.TestCase):
                        "operator": "Example", "lat": 55.87, "lon": -4.25, "seen_pos": 0}
                 server.record_feed(db, [old], 600)
                 server.record_feed(db, planes, 1200)
+                # Same registration leaves the area on a different callsign in the same bucket.
+                server.record_feed(db, [dict(planes[0], flight="TEST99", lat=56.1, track=180)], 1240)
                 result = server.flight_log(db, 1000, 55.865, -4.257, 5, 0)
-                self.assertEqual(result, [{"last": 1200, "registration": "N-INSIDE", "callsign": "TEST01"}])
+                self.assertEqual(result, [{"last": 1200, "registration": "N-INSIDE", "callsign": "TEST01",
+                                           "lat": 55.87, "lon": -4.25, "track": None}])
+                server.record_feed(db, [dict(planes[0], flight="TEST99", track=180)], 1260)
+                latest = server.flight_log(db, 1000, 55.865, -4.257, 5, 0)[0]
+                self.assertEqual((latest["callsign"], latest["track"]), ("TEST99", 180))
 
     def test_receiver_range_uses_only_positions_received_in_the_last_day(self):
         with TemporaryDirectory() as temp, patch.object(server, "STATE", Path(temp)):

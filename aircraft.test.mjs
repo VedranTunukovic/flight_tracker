@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { nearbyAircraft, alertEvents, routeProgress, routeMetrics, estimateFlightTimes, focusOrder, aircraftFamilies, aircraftLegendModels, aircraftShape, aircraftSymbol, isA380, isMilitary, isTandemRotor } from './aircraft.js';
+import { routeMatchesAircraft, nearbyAircraft, alertEvents, routeProgress, routeMetrics, estimateFlightTimes, focusOrder, aircraftFamilies, aircraftLegendModels, aircraftShape, aircraftSymbol, isA380, isMilitary, isTandemRotor } from './aircraft.js';
 import { isSunUp } from './solar.js';
 
 const planes = [
@@ -101,3 +101,22 @@ assert.ok(aircraftLegendModels.some(({ type, label }) => type === 'H47' && label
 assert.ok(aircraftLegendModels.some(({ type, label }) => type === 'ZZZZ' && label === 'Other aircraft'));
 assert.notEqual(symbol('H47').path, aircraftFamilies.helicopter.path);
 for (const { type } of aircraftLegendModels) assert.ok(aircraftSymbol({ model: type }).path);
+
+{
+  const metres = ([a, b], [c, d]) => Math.hypot(a - c, b - d) * 111000;
+  const airport = (latitude, longitude) => ({ latitude, longitude });
+  const route = { origin: airport(0, -5), destination: airport(0, 5),
+    callsign_icao: 'ABC123', airline: { icao: 'ABC' } };
+  const plane = { flight: ' ABC123 ', lat: 0, lon: 0, track: 90 };
+  const matches = (changes, movement = {}) =>
+    routeMatchesAircraft({ ...route, ...changes }, { ...plane, ...movement }, metres);
+  assert.ok(matches({}));
+  assert.ok(!matches({ callsign_icao: 'ABC124' }));
+  assert.ok(!matches({ origin: airport(0, 2) }));
+  assert.ok(!matches({ origin: airport(4, -5), destination: airport(4, 5) }));
+  assert.ok(!matches({}, { track: 0 }));
+  assert.ok(!matches({}, { track: null }));
+  assert.ok(!matches({ origin: airport(null, -5) }));
+  assert.ok(matches({}, { lon: 4.9, track: 270 }));
+  assert.ok(matches({ origin: airport(-5, 0), destination: airport(5, 0) }, { track: 359 }));
+}
